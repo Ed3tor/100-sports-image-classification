@@ -11,6 +11,8 @@ A teljes megoldás egyetlen notebookban van: [`sports_classification.ipynb`](spo
 A cellák kimenetei (ábrák, táblázatok, metrikák) a végső futtatás után a fájlban maradtak, így GitHubon
 futtatás nélkül is megtekinthetők.
 
+**Eredmény röviden:** teszt makro F1 = **0,970**, pontosság = 97,0%, top-5 pontosság = 99,6% (100 osztály).
+
 ---
 
 ## Tartalom
@@ -128,25 +130,103 @@ A teszthalmazon (500 kép, osztályonként 5) mért mutatók:
 
 ## 6. Eredmények
 
-> A végső számok a notebook teljes (GPU-s) futtatása után kerülnek ide.
+A végső futtatás egy **NVIDIA GeForce RTX 2060 SUPER** GPU-n történt (Python 3.11, PyTorch 2.14, CUDA 12.6).
+A tanítás kb. 71 percig tartott (1. fázis: 17 perc, 2. fázis: 54 perc).
 
-| metrika | teszt |
+### Teszthalmaz (500 kép, 100 osztály × 5)
+
+| metrika | érték |
 |---|---|
-| pontosság | – |
-| makro precision | – |
-| makro recall | – |
-| **makro F1** | – |
-| top-5 pontosság | – |
+| pontosság (accuracy) | **0,970** |
+| makro precision | 0,975 |
+| makro recall | 0,970 |
+| **makro F1** | **0,970** |
+| súlyozott F1 | 0,970 |
+| top-5 pontosság | 0,996 |
+
+**Az 500 tesztképből 485-öt sorolt be helyesen a modell, csak 15-öt hibázott.** A 100 osztályból 74-nél
+hibátlan (F1 = 1,0) az eredmény, és a leggyengébb osztály (*cheerleading*) F1-értéke is 0,75.
+
+### Adattisztítás
+
+| lépés | eltávolítva |
+|---|---|
+| hibás / nem kép fájl (`high jump/159.lnk`) | 1 |
+| alacsony minőség (cv2: elmosódott / egyszínű / rossz expozíció) | 15 |
+| duplikátum / adatszivárgás (dHash) – ebből 2 szivárgás a valid/test halmazba, 2 ellentmondásos címke | 7 |
+| gyanús címke / irreleváns kép (beágyazás) | 112 |
+| **összesen** | **135** (a tanítóhalmaz 1%-a) |
+
+Végső méretek: 13 358 tanító, 500 validációs és 500 teszt kép.
+
+### A tanítás menete
+
+| | epochok | legjobb validációs makro F1 |
+|---|---|---|
+| 1. fázis (befagyasztott törzs) | 10 | 0,866 |
+| 2. fázis (finomhangolás) | 25 | **0,970** (a 31. globális epochban) |
+
+- A finomhangolás már az első epochjában 0,866-ról 0,912-re emelte a validációs F1-et. Ez megmutatja,
+  mennyit ad, ha a törzs is alkalmazkodhat a sportképekhez.
+- A validációs veszteség mindkét fázisban végig csökkent, ezért a `ReduceLROnPlateau` ütemező nem csökkentette
+  a tanulási rátát, és az early stopping sem állította le korábban a tanítást. Az early stopping a futás végén
+  a legjobb (31.) epoch súlyait állította vissza, ezért a végső modell nem az utolsó epoch súlyait használja.
+
+### Over-/underfitting (bővítés nélküli képeken mérve)
+
+| halmaz | pontosság | makro F1 |
+|---|---|---|
+| tanító | 0,999 | 0,999 |
+| validációs | 0,970 | 0,970 |
+| teszt | 0,970 | 0,970 |
+
+- **Nincs underfitting:** a modell a tanítóhalmazt szinte hibátlanul megtanulta.
+- **Nincs számottevő overfitting:** a tanító és a teszt F1 között csak 0,029 a különbség, és a validációs
+  meg a teszteredmény gyakorlatilag azonos. A modell tehát jól általánosít a nem látott képekre. A tanulási
+  görbéken a validációs veszteség a tanítás végéig csökkent, nem fordult vissza.
+
+### A hibák jellege
+
+A 15 hibás predikció mind különböző osztálypárok között történt (egyik tévesztés sem ismétlődik), és szinte
+mindig vizuálisan rokon sportágakat érint:
+
+| csoport | példák (valódi → jósolt) |
+|---|---|
+| motoros / kerékpáros sportok | bmx → motorcycle racing, sidecar racing → motorcycle racing, rollerblade racing → track bicycle |
+| levegőben, kötélen végzett mozgás | bungee jumping → trapeze, trapeze → balance beam |
+| csapatsportok azonos pályán | ultimate → lacrosse, cheerleading → basketball, cheerleading → football |
+| küzdősportok | sumo wrestling → judo |
+| vízi sportok | hydroplane racing → sailboat racing, log rolling → fly fishing |
+| téli sportok | snow boarding → giant slalom |
+
+A Grad-CAM hőtérképek alapján a modell ezekben az esetekben jellemzően a közös környezetre (pálya, víz, hó,
+csarnok) vagy a hasonló testhelyzetre figyelt, nem a megkülönböztető eszközre (pl. oldalkocsi, korong, kötél).
+A *cheerleading* képeken például a kosár- vagy focipálya háttere vitte félre a modellt.
 
 ## 7. Konklúzió
 
-> A végső futtatás eredményei alapján kerül kitöltésre.
+- **A cél teljesült:** a modell a teszthalmazon **0,970-es makro F1-et** és 97%-os pontosságot ért el, így a
+  0,85-ös és a 0,9-es F1 küszöböt is meghaladja. A top-5 pontosság 99,6%, vagyis a helyes sportág szinte mindig
+  a modell első öt tippje között van.
+- **Az adathalmaz fő kihívását, a kevés képet osztályonként, a transfer learning és az adatbővítés oldotta meg.**
+  Az előtanított EfficientNet-B0 törzs általános vizuális tudására építve osztályonként ~135 kép is elég
+  volt. A kétfázisú tanítás második, finomhangoló fázisa adta a legnagyobb javulást (0,866 → 0,970 validációs F1).
+- **Az adattisztításnak gyakorlati haszna volt:** kiderült, hogy 2 tanítókép a validációs/teszt halmazban is
+  szerepel. Ezek kiszűrése nélkül a mérés kis mértékben torz lett volna. A beágyazás-alapú szűrő valódi
+  irreleváns képeket is talált (pl. újságcikk, „This image was hotlinked” helyettesítő kép, logók).
+- **A modell jól általánosít:** a validációs és a teszteredmény megegyezik, a tanító és a teszt F1 közötti
+  különbség kicsi (0,029), a regularizáció (adatbővítés, Dropout, címkesimítás, súlycsökkentés) tehát hatékony volt.
+- **A megmaradt hibák a vizuálisan hasonló sportágak között jelentkeznek.** Ezek ellen nagyobb felbontás, erősebb
+  törzs (pl. EfficientNet-B3, ConvNeXt), test-time augmentation, illetve ezekből a nehéz osztályokból több
+  tanítókép segíthetne.
+- Mivel a validációs veszteség a tanítás végéig csökkent, hosszabb tanítás vagy egy biztosan csökkenő
+  tanulásiráta-ütemezés (pl. koszinusz-ütemezés) várhatóan tovább javítana az eredményen.
 
 ## 8. Futtatás
 
 ### Környezet
 
-Python 3.10+ ajánlott. A tanítás GPU-n kb. 10–20 perc, CPU-n több óra.
+Python 3.10–3.12 ajánlott. A teljes futtatás egy RTX 2060 SUPER GPU-n kb. 75 perc volt, CPU-n több óra lenne.
 
 **1. PyTorch telepítése GPU-támogatással** (Windows és Linux, NVIDIA kártya). A pontos parancs a
 [pytorch.org](https://pytorch.org/get-started/locally/) oldalon választható ki, például CUDA 12.6-hoz:
@@ -197,7 +277,7 @@ QUICK=1 jupyter nbconvert --to notebook --execute sports_classification.ipynb --
 | a teljesítmény vizuális kiértékelése | 10. fejezet |
 | nem csak pontosság (precision, recall, F1, top-5) | 10. fejezet |
 | tévesztési mátrix | 10. fejezet |
-| F1 ≥ 0,85 / 0,9 | 10. és 12. fejezet |
+| F1 ≥ 0,85 / 0,9 | 10. és 12. fejezet – teszt makro F1 = **0,970** |
 | az adathalmaz kihívásának kezelése (kevés kép / osztály) | transfer learning, adatbővítés, osztálysúlyok |
 | hibásan osztályozott példák magyarázata | 11. fejezet (Grad-CAM) |
 | dokumentáció | ez a README és a notebook markdown cellái |
